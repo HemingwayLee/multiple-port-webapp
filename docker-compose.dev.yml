@@ -1,8 +1,15 @@
-# Dev stack: one Postgres, one nginx on 443, and N webapps (each a Vite frontend + FastAPI backend, both hot reloading).
+# Dev stack: one Postgres, one nginx, and N webapps (each a Vite frontend + FastAPI backend, both hot reloading).
+#
+#   docker compose -f docker-compose.dev.yml up --build                          # HTTPS, settings from .env
+#   docker compose --env-file .env.http -f docker-compose.dev.yml up --build     # plain HTTP, settings from .env.http
+#
+# PROXY_MODE (https | http) picks nginx's config (nginx/templates.<mode>/); HTTP_PORT / HTTPS_PORT are the host ports.
+# URLs below are for the default HTTPS mode on 443:
 #
 #   https://localhost/        -> landing page (nginx/html)
 #   https://localhost/app1/   -> app1-frontend:5101,  /app1/api/* -> app1-backend:8101/api/*
 #   https://localhost/app2/   -> app2-frontend:5102,  /app2/api/* -> app2-backend:8102/api/*
+#   http://localhost:8081     -> pgweb (database browser); also https://localhost/pgweb/ with PGWEB_VIA_HTTPS=true
 #
 # To add a webapp: copy apps/app1, add its two services below, a database to APP_DATABASES, and nginx/apps/<name>.conf.
 
@@ -51,18 +58,20 @@ services:
       db:
         condition: service_healthy
 
-  # Makes a self-signed certificate for local HTTPS if nginx/certs has none. On a server, put real ones there
-  # (e.g. Let's Encrypt's fullchain.pem / privkey.pem) and this does nothing.
+  # Makes a self-signed certificate for local HTTPS if nginx/certs has none; skipped when PROXY_MODE=http. On a server,
+  # put real ones there (e.g. Let's Encrypt's fullchain.pem / privkey.pem) and this does nothing.
   certs:
     image: alpine:3.20
     environment:
       CERT_HOSTNAME: ${CERT_HOSTNAME:-localhost}
+      PROXY_MODE: ${PROXY_MODE:-https}
     volumes:
       - ./nginx/certs:/certs
     command:
       - sh
       - -c
       - |
+        if [ "$${PROXY_MODE}" = "http" ]; then echo "PROXY_MODE=http: no certificate needed"; exit 0; fi
         if [ -s /certs/fullchain.pem ] && [ -s /certs/privkey.pem ]; then echo "certificate present"; exit 0; fi
         apk add --no-cache openssl >/dev/null
         openssl req -x509 -nodes -newkey rsa:2048 -days 825 \
@@ -73,17 +82,53 @@ services:
 
   nginx:
     image: nginx:1.30.6-alpine
+    environment:
+      # Read by the template (the HTTP -> HTTPS redirect has to name a non-default port).
+      HTTPS_PORT: ${HTTPS_PORT:-443}
     ports:
       - "${HTTP_PORT:-80}:80"
+      # Published in both modes (Compose can't drop it by setting); in http mode nothing answers on it.
       - "${HTTPS_PORT:-443}:443"
     volumes:
-      - ./nginx/conf.d:/etc/nginx/conf.d:ro
+      # The image renders templates/*.template into conf.d/ at startup.
+      - ./nginx/templates.${PROXY_MODE:-https}:/etc/nginx/templates:ro
+      - ./nginx/common:/etc/nginx/common:ro
       - ./nginx/apps:/etc/nginx/apps:ro
       - ./nginx/html:/usr/share/nginx/html:ro
       - ./nginx/certs:/etc/nginx/certs:ro
     depends_on:
       certs:
         condition: service_completed_successfully
+
+  # ---------------------------------------------------------------- pgweb (database browser)
+  # Connects as the Postgres superuser to the `postgres` database; switch to app1/app2 with pgweb's database menu.
+  # PGWEB_VIA_HTTPS=true (in .env) also serves it at https://<host>/pgweb/ through the main nginx. That port is open to
+  # the network, so set PGWEB_AUTH_USER / PGWEB_AUTH_PASS too unless you're only on your own machine.
+  pgweb:
+    image: sosedoff/pgweb:0.17.0
+    environment:
+      PGWEB_DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/postgres?sslmode=disable
+      # Optional HTTP basic auth (both ports). Empty = no login.
+      PGWEB_AUTH_USER: ${PGWEB_AUTH_USER:-}
+      PGWEB_AUTH_PASS: ${PGWEB_AUTH_PASS:-}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Serves pgweb with our additions (tools/pgweb/custom, e.g. JSON pretty-printing).
+  # Port 8081 is bound to localhost because pgweb has no login by default. Port 8082 isn't published: the main
+  # nginx uses it for https://<host>/pgweb/, and it only answers when PGWEB_VIA_HTTPS=true.
+  pgweb-proxy:
+    image: nginx:1.30.6-alpine
+    environment:
+      PGWEB_VIA_HTTPS: ${PGWEB_VIA_HTTPS:-false}
+    ports:
+      - "127.0.0.1:${PGWEB_HOST_PORT:-8081}:8081"
+    volumes:
+      - ./tools/pgweb/templates:/etc/nginx/templates:ro
+      - ./tools/pgweb/custom:/usr/share/nginx/pgweb-custom:ro
+    depends_on:
+      - pgweb
 
   # ---------------------------------------------------------------- app1
   app1-backend:
@@ -160,8 +205,3 @@ services:
 
 volumes:
   pgdata:
-
-networks:
-  # Fixed name so docker-compose.pgweb.yml (a separate project) can join it.
-  default:
-    name: multiple-port-webapp

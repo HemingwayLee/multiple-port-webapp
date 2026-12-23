@@ -1,0 +1,10 @@
+# PROXY_MODE=http (.env.http): the site is served as plain HTTP on port 80, no certificate needed.
+
+include /etc/nginx/common/upgrade-map.conf;
+
+server {
+    listen 80;
+    server_name _;
+
+    include /etc/nginx/common/server.conf;
+}

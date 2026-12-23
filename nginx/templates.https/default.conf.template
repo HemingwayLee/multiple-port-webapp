@@ -1,0 +1,27 @@
+# PROXY_MODE=https (.env): port 80 redirects to HTTPS, the site is served on 443 with the certificate in nginx/certs.
+# nginx image template: the HTTPS_PORT variable (the host port) is filled in when the container starts.
+
+include /etc/nginx/common/upgrade-map.conf;
+
+# The redirect must name the host's HTTPS port unless it's the default 443.
+map "${HTTPS_PORT}" $https_port_suffix {
+    "443"   "";
+    default ":${HTTPS_PORT}";
+}
+
+server {
+    listen 80;
+    server_name _;
+    return 301 https://$host$https_port_suffix$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name _;
+
+    ssl_certificate     /etc/nginx/certs/fullchain.pem;
+    ssl_certificate_key /etc/nginx/certs/privkey.pem;
+
+    include /etc/nginx/common/server.conf;
+}

@@ -48,7 +48,7 @@
   </head>
   <body>
     <h1>Webapps</h1>
-    <p class="sub">Each app's frontend and backend (and pgweb, if enabled) are checked through nginx when this page loads.</p>
+    <p class="sub">Each app's frontend and backend (and pgweb) are checked through nginx when this page loads.</p>
 
     <div class="toolbar"><button id="test-all" type="button">Re-test all</button></div>
     <div id="apps"></div>
@@ -151,7 +151,7 @@
         setRow(row, "warn", `${res.status}`, `Unexpected response: ${body.slice(0, 200)} (${ms} ms)`);
       }
 
-      // pgweb is optional: 404 = PGWEB_VIA_HTTPS is off, 503 = its compose project isn't running (nginx/apps/pgweb.conf).
+      // 404 = PGWEB_VIA_HTTPS is off, 503 = pgweb-proxy isn't running (nginx/apps/pgweb.conf).
       async function testPgweb(app, row) {
         setRow(row, "pending", "testing…");
         const r = await probe(`${app.path}api/databases`);
@@ -159,7 +159,7 @@
         const { res, body, ms } = r;
         if (res.status === 401) return setRow(row, "ok", "login", `Reachable; asks for PGWEB_AUTH_USER / PGWEB_AUTH_PASS (${ms} ms)`);
         if (res.status === 404) return setRow(row, "warn", "off", `Set PGWEB_VIA_HTTPS=true and restart pgweb, or use http://${location.hostname}:8081 on the host (${ms} ms)`);
-        if (res.status === 503) return setRow(row, "warn", "stopped", `docker compose -f docker-compose.pgweb.yml up -d (${ms} ms)`);
+        if (res.status === 503) return setRow(row, "warn", "stopped", `docker compose -f docker-compose.dev.yml up -d pgweb-proxy (${ms} ms)`);
         let dbs = null;
         try { dbs = JSON.parse(body); } catch {}
         if (res.ok && Array.isArray(dbs)) return setRow(row, "ok", `OK ${res.status}`, `databases: ${dbs.join(", ")} (${ms} ms)`);

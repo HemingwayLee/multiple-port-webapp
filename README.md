@@ -1,74 +1,119 @@
 # multiple-port-webapp
 
-Several webapps behind one nginx (HTTPS on 443) sharing one PostgreSQL container. Each webapp is a React (Vite)
-frontend plus a FastAPI backend, each on its own port, each with its own database. Everything hot reloads.
+Several webapps behind one nginx, sharing one PostgreSQL container. Each webapp is a React (Vite) frontend plus a
+FastAPI backend, each on its own port, each with its own database. Everything hot reloads. nginx serves the site over
+HTTPS (default) or plain HTTP, on whichever host port you choose. A database browser (pgweb) runs alongside.
 
 ```
 browser ── https://host:443 ──► nginx ─┬─ /            landing page (nginx/html)
-                                       ├─ /app1/api/*  ► app1-backend:8101  (/api/*)  ─┐
+   (or http://host:<port>)             ├─ /app1/api/*  ► app1-backend:8101  (/api/*)  ─┐
                                        ├─ /app1/*      ► app1-frontend:5101            ├─► db:5432  database app1
                                        ├─ /app2/api/*  ► app2-backend:8102  (/api/*)  ─┤
-                                       └─ /app2/*      ► app2-frontend:5102            └─► db:5432  database app2
+                                       ├─ /app2/*      ► app2-frontend:5102            └─► db:5432  database app2
+                                       └─ /pgweb/*     ► pgweb-proxy ► pgweb (if PGWEB_VIA_HTTPS=true)
 ```
+
+Everything is defined in one compose file, `docker-compose.dev.yml`. What differs between setups (HTTPS or HTTP,
+ports, passwords) lives in an env file that you pick when you start it.
 
 ## Run
 
+**HTTPS** (default), with settings from `.env`:
+
 ```bash
-cp .env.example .env     # optional, all values have defaults
+cp .env.example .env
 docker compose -f docker-compose.dev.yml up --build
 ```
 
-| What           | URL                                   |
-| -------------- | ------------------------------------- |
-| Landing page   | https://localhost/                    |
-| App 1          | https://localhost/app1/               |
-| App 1 API docs | https://localhost/app1/api/docs       |
-| App 2          | https://localhost/app2/               |
-| App 2 API docs | https://localhost/app2/api/docs       |
-| Postgres       | localhost:5432 (postgres/postgres; app1/app1 → db app1; app2/app2 → db app2) |
-| pgweb (optional, see below) | http://localhost:8081, or https://localhost/pgweb/ with `PGWEB_VIA_HTTPS=true` |
+**Plain HTTP**, with settings from `.env.http` (no certificate, no redirect):
 
-http://localhost redirects to HTTPS. Locally the certificate is self-signed (generated into `nginx/certs/` on first
-`up`), so the browser warns once. For a trusted local cert, create one with
-[mkcert](https://github.com/FiloSottile/mkcert) as `nginx/certs/fullchain.pem` and `nginx/certs/privkey.pem`.
+```bash
+cp .env.http.example .env.http
+docker compose --env-file .env.http -f docker-compose.dev.yml up --build
+```
+
+Stop with `docker compose -f docker-compose.dev.yml down`. Both env files are gitignored; the `.example` files are
+the committed templates.
+
+| What           | HTTPS mode (default ports)       | HTTP mode (default ports)       |
+| -------------- | -------------------------------- | ------------------------------- |
+| Landing page   | https://localhost/               | http://localhost/               |
+| App 1          | https://localhost/app1/          | http://localhost/app1/          |
+| App 1 API docs | https://localhost/app1/api/docs  | http://localhost/app1/api/docs  |
+| App 2          | https://localhost/app2/          | http://localhost/app2/          |
+| App 2 API docs | https://localhost/app2/api/docs  | http://localhost/app2/api/docs  |
+| pgweb          | http://localhost:8081, plus `/pgweb/` on the site with `PGWEB_VIA_HTTPS=true` | same |
+| Postgres       | localhost:5432 (postgres/postgres; app1/app1 → db app1; app2/app2 → db app2) | same |
 
 For debugging, each service is also published on 127.0.0.1 only: frontends at http://localhost:5101/app1/ and
 http://localhost:5102/app2/ (Vite proxies their API the same way nginx does), backends at :8101 and :8102.
 
-## Database browser (pgweb, optional)
+### Things to know about the env files
 
-[pgweb](https://github.com/sosedoff/pgweb) lives in its own compose file and project (`multiple-port-webapp-pgweb`)
-that joins the main stack's network (`multiple-port-webapp`), so it can be started and stopped without touching the apps:
+- **`--env-file` replaces `.env`**, it doesn't add to it, so each file holds every setting.
+- **Use the same env file for every command** in a mode. A plain `docker compose -f docker-compose.dev.yml up -d`
+  reads `.env` and so switches the stack back to HTTPS. Commands that only look at running containers (`logs`, `ps`,
+  `exec`, `down`) work with either.
+- **Both modes are the same compose project**, so starting one replaces the other; they never run side by side.
+- To shorten commands, export `COMPOSE_FILE=docker-compose.dev.yml` (and, for HTTP, `COMPOSE_ENV_FILES=.env.http`)
+  in your shell; then `docker compose up --build` is enough.
 
-```bash
-docker compose -f docker-compose.dev.yml up -d       # main stack first (it creates the network)
-docker compose -f docker-compose.pgweb.yml up -d     # http://localhost:8081
-docker compose -f docker-compose.pgweb.yml down      # stop pgweb only
-```
+### HTTPS mode
+
+Port 80 redirects to HTTPS. Locally the certificate is self-signed (generated into `nginx/certs/` on first `up`),
+so the browser warns once. For a trusted local cert, create one with [mkcert](https://github.com/FiloSottile/mkcert)
+as `nginx/certs/fullchain.pem` and `nginx/certs/privkey.pem`. `CERT_HOSTNAME` sets the name in the self-signed one.
+
+### Choosing ports
+
+`HTTP_PORT` and `HTTPS_PORT` in the env file are the ports on the host. Docker forwards them to nginx's usual 80/443
+inside its container, so no nginx config needs editing. For example, to serve the site on port 9004:
+
+| Mode  | In the env file               | Site                    | Notes |
+| ----- | ----------------------------- | ----------------------- | ----- |
+| http  | `.env.http`: `HTTP_PORT=9004` | http://localhost:9004/  | `HTTPS_PORT` is still published but unused: set it to a free port if 443 is taken. |
+| https | `.env`: `HTTPS_PORT=9004`     | https://localhost:9004/ | `HTTP_PORT` (80 by default) redirects to `https://<host>:9004/`. Set it to a free port if 80 is taken. |
+
+Then start (or restart) with that mode's command, e.g. `docker compose --env-file .env.http -f
+docker-compose.dev.yml up -d`. `up -d` recreates only nginx; the other containers keep running. Check with
+`docker compose -f docker-compose.dev.yml ps nginx` (the PORTS column shows e.g. `0.0.0.0:9004->80/tcp`).
+
+These ports are open on all interfaces. On a server, allow them in the firewall; to keep the site to this machine
+only, put `127.0.0.1:` in front of nginx's port mappings in `docker-compose.dev.yml`. `DB_HOST_PORT` (5432) and
+`PGWEB_HOST_PORT` (8081) are bound to 127.0.0.1 already.
+
+## Database browser (pgweb)
+
+[pgweb](https://github.com/sosedoff/pgweb) starts with the rest of the stack at http://localhost:8081 (in either
+mode). To run the stack without it: `docker compose -f docker-compose.dev.yml stop pgweb pgweb-proxy`.
 
 It connects as the Postgres superuser to `postgres`; pick `app1`/`app2` from its database menu. A small nginx
 (`tools/pgweb/`) sits in front of it and adds `custom/json-viewer.js` (pretty-printed JSON in the cell popup). Port
 8081 is bound to 127.0.0.1 because pgweb has no login; on a server, reach it with an SSH tunnel (`ssh -L 8081:localhost:8081`).
 
-To also open it from the main site at https://localhost/pgweb/, set `PGWEB_VIA_HTTPS=true` in `.env` and restart
-pgweb (`docker compose -f docker-compose.pgweb.yml up -d`). Port 443 listens on all interfaces, so anyone who can
-reach this machine gets superuser access to the database: unless it's only your laptop, also set `PGWEB_AUTH_USER` /
-`PGWEB_AUTH_PASS` (HTTP basic auth, applies to both ports). With the setting off, /pgweb/ returns 404; with pgweb
-stopped, 503.
-
-Stop pgweb before `docker compose -f docker-compose.dev.yml down`, otherwise the network can't be removed while
-pgweb is still attached.
+To also open it from the main site at `/pgweb/` (https://localhost/pgweb/, or http:// in HTTP mode), set
+`PGWEB_VIA_HTTPS=true` in the env file and run `up -d` again. Despite its name, the setting works in both modes. The
+site's port listens on all interfaces, so anyone who can reach this machine gets superuser access to the database:
+unless it's only your laptop, also set `PGWEB_AUTH_USER` / `PGWEB_AUTH_PASS` (HTTP basic auth, applies to both
+ports). With the setting off, `/pgweb/` returns 404; with pgweb stopped, 503.
 
 ## How it works
 
+- **One compose file, one env file per setup.** `PROXY_MODE` (`https` or `http`) picks which folder is mounted as
+  nginx's templates: `nginx/templates.https/` (port 80 redirects; TLS on 443) or `nginx/templates.http/` (plain
+  HTTP on 80). The nginx image renders the template at startup, filling in `HTTPS_PORT` so the redirect names a
+  non-default port. Everything both modes share is in `nginx/common/`. In HTTP mode the `certs` step does nothing.
 - **Routing is by path.** Each app owns a prefix (`/app1/`). Vite runs with `base: "/app1/"`, so its pages,
   assets and HMR websocket all live under it and nginx passes them through unchanged. Requests to `/app1/api/*`
-  have the prefix stripped and go to the backend as `/api/*`. Config: `nginx/conf.d/default.conf` (TLS, headers,
-  websocket upgrade) and one file per app in `nginx/apps/`.
+  have the prefix stripped and go to the backend as `/api/*`. Each app's routes are one file in `nginx/apps/`.
+- **Hot reload works in both modes and on any port.** Vite's HMR client connects back with the page's own scheme
+  (`ws`/`wss`) and port, and nginx forwards the `Host` header with the port the browser used, so redirects made by
+  the backends point to the right place.
 - **Frontend code must not hard-code `/`.** Build URLs from `import.meta.env.BASE_URL` (see `src/api.js`). If you
   add React Router, use `<BrowserRouter basename={import.meta.env.BASE_URL}>`.
 - **Backends** keep all routes under `/api`. `ROOT_PATH=/app1` only tells FastAPI its public prefix so
-  `/app1/api/docs` loads the right `openapi.json`. Uvicorn trusts nginx's `X-Forwarded-*` headers.
+  `/app1/api/docs` loads the right `openapi.json`. Uvicorn trusts nginx's `X-Forwarded-*` headers, so it knows
+  whether the request came in over HTTP or HTTPS.
 - **One Postgres, one database per app.** `db-init` runs `db/create-databases.sh` on every `up`: for each
   `name:password` in `APP_DATABASES` it creates a login role and a database it owns (skipping existing ones) and
   revokes `CONNECT` from everyone else, so app1's credentials can't open app2's database. Tables are created by
@@ -150,7 +195,7 @@ In the same file, add a line to `APP_DATABASES` under `db-init`:
         app3:${APP3_DB_PASSWORD:-app3}
 ```
 
-Add `APP3_DB_PASSWORD=app3` to `.env.example` (and to `.env` if you have one). On a server, use a strong password.
+Add `APP3_DB_PASSWORD=app3` to `.env.example` and `.env.http.example` (and to `.env` / `.env.http` if you have them). On a server, use a strong password.
 `db-init` creates the `app3` role and database on the next `up`, without touching existing data.
 
 ### 4. Route it in nginx
@@ -178,13 +223,17 @@ const APPS = [
 ### 6. Start it
 
 ```bash
-docker compose -f docker-compose.dev.yml up --build -d          # builds app3, db-init creates its database
+docker compose -f docker-compose.dev.yml up --build -d                # builds app3, db-init creates its database
 docker compose -f docker-compose.dev.yml exec nginx nginx -s reload   # nginx only reads apps/*.conf when it (re)loads
 ```
+
+In HTTP mode, add `--env-file .env.http` to the `up` command.
 
 The rest of the stack keeps running, and no database reset is needed.
 
 ### 7. Check it
+
+URLs are for HTTPS mode on the default port; in HTTP mode use `http://` (and your `HTTP_PORT`).
 
 - https://localhost/: the App 3 card shows **OK** for Frontend and Backend. **Go** opens it.
 - https://localhost/app3/api/health returns `{"status": "ok", "app": "app3", "database": "app3", ...}`.
@@ -199,9 +248,14 @@ Optionally, add app3 to the diagram and the URL table at the top of this README.
 
 ## On a server
 
-- Point DNS at the server and put real certificates at `nginx/certs/fullchain.pem` and `privkey.pem` (e.g. copy
-  or mount Let's Encrypt's `live/<domain>/` files). Reload with `docker compose exec nginx nginx -s reload`.
-- Set strong `POSTGRES_PASSWORD` and `APPn_DB_PASSWORD` values in `.env` before the first start.
+- **HTTPS mode:** point DNS at the server and put real certificates at `nginx/certs/fullchain.pem` and
+  `privkey.pem` (e.g. copy or mount Let's Encrypt's `live/<domain>/` files). Reload with
+  `docker compose -f docker-compose.dev.yml exec nginx nginx -s reload`.
+- **HTTP mode** suits a server where something else in front (a load balancer, a tunnel, another proxy) handles
+  TLS: point it at `HTTP_PORT`. Without one, traffic including logins is unencrypted.
+- Set strong `POSTGRES_PASSWORD` and `APPn_DB_PASSWORD` values in the env file before the first start.
+  `POSTGRES_PASSWORD` only takes effect when the database volume is first created; the app passwords are reapplied
+  by `db-init` on every `up`.
 - This is a **dev** stack (Vite dev server, uvicorn `--reload`). For production, build the frontends
   (`vite build`) and serve `dist/` from nginx, and run uvicorn without `--reload`.
 
@@ -212,7 +266,8 @@ Edit `apps/<app>/frontend/src` (Vite HMR, through nginx too) or `apps/<app>/back
 After changing dependencies (`package.json` or `requirements.txt`), rebuild with a fresh `node_modules` volume:
 
 ```bash
-docker compose -f docker-compose.dev.yml up --build -V
+docker compose -f docker-compose.dev.yml up --build -V                       # HTTPS
+docker compose --env-file .env.http -f docker-compose.dev.yml up --build -V  # HTTP
 ```
 
 Reset all databases: `docker compose -f docker-compose.dev.yml down -v`
